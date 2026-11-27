@@ -5,6 +5,8 @@ payment progress are stored in this browser's localStorage, including customer
 contact details; no real links or payments are processed. See [SPEC.md](./SPEC.md)
 for the requirements.
 
+The [agent chat transcript](./docs/agenttranscript.md) is available in `docs/`.
+
 ## Getting started
 
 Use Node.js 24 and run `npm install`, then `npm run dev`.
@@ -30,3 +32,6 @@ Use Node.js 24 and run `npm install`, then `npm run dev`.
 | `95d64ffec220c1defae69432f38adee0c9896a71` | `2026-11-27T15:25:32+05:30` | Implement mock payment links manager |
 | `b03d1801487c3e21b7e67f12f7a7d9668ff2a442` | `2026-11-27T15:47:04+05:30` | Add partial payments and persistent links |
 | `2a996d5a32b107ce8634f24c77713cfac34b620f` | `2026-11-27T15:48:54+05:30` | Verify partial payment boundary cases |
+| `b7e8fe3549d68e095e458510d123c674a019538d` | `2026-11-27T15:50:11+05:30` | Document commit history |
+| `4832b02e51efd456a4981298fa37b25dbc9b6922` | `2026-11-27T16:05:55+05:30` | Add agent chat transcript |
+# frontend-assessment-razorpay
