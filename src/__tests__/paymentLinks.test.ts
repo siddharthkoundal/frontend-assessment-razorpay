@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatINR, formatTimestamp, getAmountDue, getLinkStatus, parseAmount, recordPayment, validateLink, type LinkInput, type PaymentLink } from './paymentLinks'
+import { formatINR, formatTimestamp, getAmountDue, getLinkStatus, parseAmount, recordPayment, validateLink, type LinkInput, type PaymentLink } from '../paymentLinks'
 
 const now = new Date('2030-01-01T12:00:00Z').getTime()
 const validInput: LinkInput = {
@@ -106,8 +106,14 @@ describe('link validation', () => {
     },
   )
 
-  it.each(['', '0', '-1', '1.001', '1.24'])('rejects invalid minimum first payment %j', (minimumFirstPayment) => {
+  it.each(['', '0', '-1', '1.001'])('rejects invalid minimum first payment %j', (minimumFirstPayment) => {
     const result = validateLink({ ...validInput, allowPartialPayments: true, minimumFirstPayment }, now)
+    expect(result.valid).toBe(false)
+    if (!result.valid) expect(result.errors.minimumFirstPayment).toBeDefined()
+  })
+
+  it('rejects a minimum first payment greater than the link amount', () => {
+    const result = validateLink({ ...validInput, allowPartialPayments: true, minimumFirstPayment: '1.24' }, now)
     expect(result.valid).toBe(false)
     if (!result.valid) expect(result.errors.minimumFirstPayment).toBeDefined()
   })
@@ -142,6 +148,39 @@ describe('status transitions', () => {
     expect(getLinkStatus({ ...link, amountPaidPaise: 300 }, now)).toBe('Expired')
     expect(getLinkStatus({ ...link, amountPaidPaise: 1000 }, now)).toBe('Paid')
     expect(getLinkStatus({ ...link, amountPaidPaise: 1001 }, now)).toBe('Paid')
+  })
+
+  it('keeps paid links paid after expiry and expires active and partially paid links at the deadline', () => {
+    expect(getLinkStatus({ ...link, amountPaidPaise: 1000, expiresAt: now - 1 }, now)).toBe('Paid')
+    for (const expiresAt of [now, now - 1]) {
+      expect(getLinkStatus({ ...link, amountPaidPaise: 0, expiresAt }, now)).toBe('Expired')
+      expect(getLinkStatus({ ...link, amountPaidPaise: 300, expiresAt }, now)).toBe('Expired')
+    }
+  })
+
+  it('rejects a payment greater than the amount due', () => {
+    const partiallyPaid = { ...link, amountPaidPaise: 300 }
+    expect(getAmountDue(partiallyPaid)).toBe(700)
+    expect(recordPayment(partiallyPaid, '7.01', now - 1)).toMatchObject({
+      valid: false,
+      error: expect.stringContaining('no greater than ₹7.00'),
+    })
+  })
+
+  it('adds ₹0.10 and ₹0.20 as exactly 30 paise', () => {
+    const smallLink = { ...link, amountPaise: 30, minimumFirstPaymentPaise: 10, expiresAt: null }
+    const first = recordPayment(smallLink, '0.10', now)
+    expect(first.valid).toBe(true)
+    if (!first.valid) return
+    expect(first.link.amountPaidPaise).toBe(10)
+
+    const second = recordPayment(first.link, '0.20', now)
+    expect(second.valid).toBe(true)
+    if (!second.valid) return
+    expect(second.link.amountPaidPaise).toBe(30)
+    expect(formatINR(second.link.amountPaidPaise)).toBe('₹0.30')
+    expect(getAmountDue(second.link)).toBe(0)
+    expect(getLinkStatus(second.link, now)).toBe('Paid')
   })
 
   it('enforces the minimum first payment and allows smaller later payments up to the due amount', () => {
