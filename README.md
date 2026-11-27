@@ -1,7 +1,8 @@
 # Payment Links Manager
 
-Vite, React, and TypeScript project setup. Product functionality and UI have not
-been implemented yet; see [SPEC.md](./SPEC.md) for the requirements.
+Vite, React, and TypeScript demo for managing mock payment links. Data resets on
+refresh; no real links or payments are processed. See [SPEC.md](./SPEC.md) for
+the requirements.
 
 ## Getting started
 

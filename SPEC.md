@@ -1,7 +1,7 @@
 # Payment Links Manager specification
 
-This document describes future product behavior. The initial project setup does
-not implement these features.
+This frontend uses mock data in memory and resets on refresh. Marking a link as
+paid is a manual demo action; it does not create real links or process payments.
 
 ## Requirements and acceptance criteria
 
@@ -17,19 +17,23 @@ not implement these features.
 
 ### Description and contact
 
-- A description may contain at most 100 characters; longer values are rejected
-  with a validation message.
+- A description is required, must not be empty after trimming, and may contain
+  at most 100 characters. Invalid values show a validation message.
 - Provide at least one valid contact method: email or phone. Validate any
   contact values supplied and show a validation message for invalid or missing
-  contact information.
+  contact information. Phone numbers must be 10-digit Indian mobile numbers
+  with the required `+91` prefix; spaces or hyphens are permitted. The phone
+  field displays a fixed `+91` prefix before the user enters the number.
 
 ### Expiry and status
 
 - An expiry is optional. If supplied, it must be in the future; reject past or
   current expiry values with a validation message.
-- Links have Active, Paid, or Expired status. Automatically check for expiry so
-  an unpaid Active link becomes Expired when its expiry is reached; a Paid link
-  remains Paid.
+- Links have Active, Paid, or Expired status. Paid takes precedence; otherwise a
+  link whose expiry is reached is Expired, and a link without a reached expiry
+  is Active. Automatically update statuses as time passes.
+- Format paise as Indian rupees with two decimal places. Format expiry
+  timestamps using the user's local time zone.
 - Provide an All, Active, Paid, or Expired status filter. All shows all links;
   each other filter shows only links with that status.
 
