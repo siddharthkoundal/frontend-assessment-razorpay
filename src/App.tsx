@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import {
   formatINR,
   formatTimestamp,
+  getAmountDue,
   getLinkStatus,
-  markPaid,
-  mockLinks,
-  refreshStatuses,
+  recordPayment,
   validateLink,
   type LinkInput,
+  type PaymentLink,
   type StatusFilter,
   type ValidationErrors,
 } from './paymentLinks'
+import { loadLinks, saveLinks } from './storage'
 import './App.css'
 
 const emptyInput: LinkInput = {
@@ -19,26 +20,37 @@ const emptyInput: LinkInput = {
   email: '',
   phone: '',
   expiry: '',
+  allowPartialPayments: false,
+  minimumFirstPayment: '',
 }
-const filters: StatusFilter[] = ['All', 'Active', 'Paid', 'Expired']
+const filters: StatusFilter[] = ['All', 'Active', 'Partially paid', 'Paid', 'Expired']
 
 function App() {
-  const [links, setLinks] = useState(() => mockLinks(Date.now()))
+  const [links, setLinks] = useState<PaymentLink[] | null>(null)
+  const [storageError, setStorageError] = useState('')
+  const [now, setNow] = useState(() => Date.now())
   const [filter, setFilter] = useState<StatusFilter>('All')
   const [input, setInput] = useState<LinkInput>(emptyInput)
   const [errors, setErrors] = useState<ValidationErrors>({})
   const [message, setMessage] = useState('')
-  const nextId = useRef(0)
+  const [paymentId, setPaymentId] = useState<string | null>(null)
+  const [paymentAmount, setPaymentAmount] = useState('')
+  const [paymentError, setPaymentError] = useState('')
   const linksHeading = useRef<HTMLHeadingElement>(null)
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setLinks((current) => refreshStatuses(current, Date.now()))
-    }, 1000)
+    try {
+      // oxlint-disable-next-line react/set-state-in-effect -- Load browser storage after mount, not during render.
+      setLinks(loadLinks(Date.now()))
+      setStorageError('')
+    } catch {
+      setStorageError('Unable to load saved payment links. Check your browser storage and reload; existing data has not been overwritten.')
+    }
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [])
 
-  function updateInput(field: keyof LinkInput, value: string) {
+  function updateInput(field: Exclude<keyof LinkInput, 'allowPartialPayments'>, value: string) {
     setInput((current) => ({ ...current, [field]: value }))
     setErrors((current) => {
       const next = { ...current }
@@ -51,6 +63,8 @@ function App() {
 
   function handleSubmit(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (links === null) return
+    // oxlint-disable-next-line react/purity -- This runs in the submit handler.
     const now = Date.now()
     const phone = input.phone.trim()
     const result = validateLink({ ...input, phone: phone ? `+91 ${phone}` : '' }, now)
@@ -60,31 +74,58 @@ function App() {
       return
     }
 
-    const newLink = { ...result.value, id: `new-${nextId.current++}`, status: 'Active' as const, createdAt: now }
-    setLinks((current) => [
-      newLink,
-      ...refreshStatuses(current, now),
-    ])
+    let sequence = 0
+    while (links.some((link) => link.id === `new-${now}-${sequence}`)) sequence++
+    const newLink = { ...result.value, id: `new-${now}-${sequence}`, createdAt: now }
+    if (!persistLinks([newLink, ...links])) return
     setInput(emptyInput)
     setErrors({})
     setFilter('All')
     setMessage('Mock payment link created.')
   }
 
-  function handleMarkPaid(id: string) {
-    linksHeading.current?.focus()
-    const now = Date.now()
-    const link = links.find((item) => item.id === id)
-    if (!link || getLinkStatus(link, now) !== 'Active') {
-      setLinks((current) => refreshStatuses(current, now))
-      setMessage('This link is no longer active and cannot be marked paid.')
-      return
+  function persistLinks(updated: PaymentLink[]): boolean {
+    try {
+      saveLinks(updated)
+      setLinks(updated)
+      setStorageError('')
+      return true
+    } catch {
+      setStorageError('Unable to save changes to browser storage. Nothing was changed; check storage availability and try again.')
+      return false
     }
-    setLinks((current) => markPaid(current, id, now))
-    setMessage('Mock payment link marked as paid.')
   }
 
-  const visibleLinks = filter === 'All' ? links : links.filter((link) => link.status === filter)
+  function startPayment(link: PaymentLink) {
+    const due = getAmountDue(link)
+    setPaymentId(link.id)
+    setPaymentAmount(link.allowPartialPayments ? '' : `${Math.floor(due / 100)}.${String(due % 100).padStart(2, '0')}`)
+    setPaymentError('')
+    setMessage('')
+  }
+
+  function handlePayment(event: React.SubmitEvent<HTMLFormElement>, link: PaymentLink) {
+    event.preventDefault()
+    if (links === null) return
+    const result = recordPayment(link, paymentAmount, Date.now())
+    if (!result.valid) {
+      setPaymentError(result.error)
+      return
+    }
+    if (!persistLinks(links.map((item) => item.id === link.id ? result.link : item))) return
+    setPaymentId(null)
+    setPaymentError('')
+    setMessage('Mock payment recorded.')
+    linksHeading.current?.focus()
+  }
+
+  if (links === null) {
+    return <main className="page">{storageError
+      ? <div className="error-summary" role="alert">{storageError}</div>
+      : <p role="status">Loading payment links…</p>}</main>
+  }
+
+  const visibleLinks = filter === 'All' ? links : links.filter((link) => getLinkStatus(link, now) === filter)
 
   return (
     <div className="app-shell">
@@ -107,8 +148,9 @@ function App() {
 
         <div className="notice">
           <span className="notice-icon" aria-hidden="true">i</span>
-          <p><strong>You’re in demo mode.</strong> Data is mocked and resets on refresh. No real payments are processed.</p>
+          <p><strong>You’re in demo mode.</strong> Data is saved in this browser. No real payments are processed.</p>
         </div>
+        {storageError && <div className="error-summary" role="alert">{storageError}</div>}
 
         <div className="workspace">
           <section className="panel create-panel" aria-labelledby="create-heading">
@@ -173,6 +215,37 @@ function App() {
                   aria-invalid={Boolean(errors.expiry)} aria-describedby={errors.expiry ? 'expiry-error' : 'expiry-help'} />
                 {errors.expiry ? <p className="field-error" id="expiry-error">{errors.expiry}</p> : <p className="field-help" id="expiry-help">Uses your local time zone.</p>}
               </div>
+              <div className="partial-option">
+                <label className="checkbox-label" htmlFor="allow-partial">
+                  <input id="allow-partial" type="checkbox" checked={input.allowPartialPayments}
+                    onChange={(event) => {
+                      const checked = event.target.checked
+                      setInput((current) => ({ ...current, allowPartialPayments: checked }))
+                      setErrors((current) => {
+                        const next = { ...current }
+                        delete next.minimumFirstPayment
+                        return next
+                      })
+                    }} />
+                  Allow partial payments
+                </label>
+                {input.allowPartialPayments && (
+                  <div className="field minimum-field">
+                    <label htmlFor="minimum-first-payment">Minimum first payment <span className="required">*</span></label>
+                    <div className="amount-input">
+                      <span aria-hidden="true">₹</span>
+                      <input id="minimum-first-payment" required inputMode="decimal" placeholder="0.00"
+                        value={input.minimumFirstPayment}
+                        onChange={(event) => updateInput('minimumFirstPayment', event.target.value)}
+                        aria-invalid={Boolean(errors.minimumFirstPayment)}
+                        aria-describedby={errors.minimumFirstPayment ? 'minimum-first-payment-error' : 'minimum-first-payment-help'} />
+                    </div>
+                    {errors.minimumFirstPayment
+                      ? <p className="field-error" id="minimum-first-payment-error">{errors.minimumFirstPayment}</p>
+                      : <p className="field-help" id="minimum-first-payment-help">Required for the first payment; no more than the link amount.</p>}
+                  </div>
+                )}
+              </div>
               <button className="primary-button" type="submit">Create payment link <span aria-hidden="true">→</span></button>
             </form>
           </section>
@@ -189,7 +262,7 @@ function App() {
               {filters.map((option) => (
                 <button key={option} type="button" className={filter === option ? 'filter active-filter' : 'filter'}
                   aria-pressed={filter === option} onClick={() => setFilter(option)}>
-                  {option} <span>{option === 'All' ? links.length : links.filter((link) => link.status === option).length}</span>
+                  {option} <span>{option === 'All' ? links.length : links.filter((link) => getLinkStatus(link, now) === option).length}</span>
                 </button>
               ))}
             </div>
@@ -202,7 +275,9 @@ function App() {
               </div>
             ) : (
               <ul className="link-list">
-                {visibleLinks.map((link) => (
+                {visibleLinks.map((link) => {
+                  const status = getLinkStatus(link, now)
+                  return (
                   <li className="link-card" key={link.id}>
                     <div className="card-top">
                       <div className="link-icon" aria-hidden="true">↗</div>
@@ -210,20 +285,41 @@ function App() {
                         <h3>{link.description || 'Untitled payment'}</h3>
                         <p>{[link.email, link.phone].filter(Boolean).join(' · ')}</p>
                       </div>
-                      <span className={`status status-${link.status.toLowerCase()}`}><span aria-hidden="true" />{link.status}</span>
+                      <span className={`status status-${status.toLowerCase().replace(' ', '-')}`}><span aria-hidden="true" />{status}</span>
                     </div>
                     <div className="card-bottom">
                       <div>
                         <strong className="link-amount">{formatINR(link.amountPaise)}</strong>
+                        <p className="balances">Paid {formatINR(link.amountPaidPaise)} <span aria-hidden="true">·</span> Due {formatINR(getAmountDue(link))}</p>
                         <p className="expiry-text">{link.expiresAt === null ? 'No expiry' : `Expires ${formatTimestamp(new Date(link.expiresAt).toISOString())}`}</p>
                       </div>
-                      {link.status === 'Active' && (
-                        <button className="secondary-button" type="button" onClick={() => handleMarkPaid(link.id)}
-                          aria-label={`Mark ${link.description || 'untitled payment'} as paid`}>Mark as paid</button>
+                      {(status === 'Active' || status === 'Partially paid') && paymentId !== link.id && (
+                        <button className="secondary-button" type="button" onClick={() => startPayment(link)}
+                          aria-label={`Record payment for ${link.description}`}>Record payment</button>
                       )}
                     </div>
+                    {(status === 'Active' || status === 'Partially paid') && paymentId === link.id && (
+                      <form className="payment-form" noValidate onSubmit={(event) => handlePayment(event, link)}>
+                        <label htmlFor={`payment-${link.id}`}>Payment amount for {link.description}</label>
+                        <div className="amount-input">
+                          <span aria-hidden="true">₹</span>
+                          <input id={`payment-${link.id}`} inputMode="decimal" autoFocus value={paymentAmount}
+                            onChange={(event) => { setPaymentAmount(event.target.value); setPaymentError('') }}
+                            aria-invalid={Boolean(paymentError)}
+                            aria-describedby={paymentError ? `payment-error-${link.id}` : `payment-help-${link.id}`} />
+                        </div>
+                        {paymentError
+                          ? <p className="field-error" id={`payment-error-${link.id}`} role="alert">{paymentError}</p>
+                          : <p className="field-help" id={`payment-help-${link.id}`}>Amount due: {formatINR(getAmountDue(link))}{link.allowPartialPayments && link.amountPaidPaise === 0 && link.minimumFirstPaymentPaise !== null ? `; minimum first payment: ${formatINR(link.minimumFirstPaymentPaise)}` : ''}.</p>}
+                        <div className="payment-actions">
+                          <button className="secondary-button" type="submit">Save payment</button>
+                          <button className="secondary-button" type="button" onClick={() => { setPaymentId(null); linksHeading.current?.focus() }}>Cancel</button>
+                        </div>
+                      </form>
+                    )}
                   </li>
-                ))}
+                  )
+                })}
               </ul>
             )}
           </section>

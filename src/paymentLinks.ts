@@ -1,14 +1,16 @@
-export type LinkStatus = 'Active' | 'Paid' | 'Expired'
+export type LinkStatus = 'Active' | 'Partially paid' | 'Paid' | 'Expired'
 export type StatusFilter = 'All' | LinkStatus
 
 export interface PaymentLink {
   id: string
   amountPaise: number
+  amountPaidPaise: number
+  allowPartialPayments: boolean
+  minimumFirstPaymentPaise: number | null
   description: string
   email: string
   phone: string
   expiresAt: number | null
-  status: LinkStatus
   createdAt: number
 }
 
@@ -18,12 +20,14 @@ export interface LinkInput {
   email: string
   phone: string
   expiry: string
+  allowPartialPayments: boolean
+  minimumFirstPayment: string
 }
 
 export type ValidationErrors = Partial<Record<keyof LinkInput | 'contact', string>>
 
 export type ValidationResult =
-  | { valid: true; value: Omit<PaymentLink, 'id' | 'status' | 'createdAt'> }
+  | { valid: true; value: Omit<PaymentLink, 'id' | 'createdAt'> }
   | { valid: false; errors: ValidationErrors }
 
 const MAX_AMOUNT_PAISE = 50_000_000
@@ -45,10 +49,17 @@ export function validateLink(input: LinkInput, now: number): ValidationResult {
   const description = input.description.trim()
   const email = input.email.trim()
   const phone = input.phone.trim()
+  const minimumFirstPaymentPaise = input.allowPartialPayments ? parseAmount(input.minimumFirstPayment) : null
   let expiresAt: number | null = null
 
   if (amountPaise === null) {
     errors.amount = 'Enter an amount from ₹0.01 to ₹5,00,000.00 with up to 2 decimal places.'
+  }
+  if (input.allowPartialPayments && (
+    minimumFirstPaymentPaise === null ||
+    (amountPaise !== null && minimumFirstPaymentPaise > amountPaise)
+  )) {
+    errors.minimumFirstPayment = 'Enter a minimum above ₹0 and no greater than the link amount, with up to 2 decimal places.'
   }
   if (!description) {
     errors.description = 'Enter a description.'
@@ -79,34 +90,56 @@ export function validateLink(input: LinkInput, now: number): ValidationResult {
   }
   return {
     valid: true,
-    value: { amountPaise, description, email, phone, expiresAt },
+    value: {
+      amountPaise,
+      amountPaidPaise: 0,
+      allowPartialPayments: input.allowPartialPayments,
+      minimumFirstPaymentPaise,
+      description,
+      email,
+      phone,
+      expiresAt,
+    },
   }
 }
 
 export function getLinkStatus(link: PaymentLink, now: number): LinkStatus {
-  if (link.status === 'Paid') return 'Paid'
+  if (link.amountPaidPaise >= link.amountPaise) return 'Paid'
   if (link.expiresAt !== null && link.expiresAt <= now) return 'Expired'
+  if (link.amountPaidPaise > 0) return 'Partially paid'
   return 'Active'
 }
 
-export function refreshStatuses(links: PaymentLink[], now: number): PaymentLink[] {
-  let changed = false
-  const updated = links.map((link) => {
-    const status = getLinkStatus(link, now)
-    if (status !== link.status) {
-      changed = true
-      return { ...link, status }
-    }
-    return link
-  })
-  return changed ? updated : links
+export function getAmountDue(link: PaymentLink): number {
+  return link.amountPaise - link.amountPaidPaise
 }
 
-export function markPaid(links: PaymentLink[], id: string, now: number): PaymentLink[] {
-  const current = refreshStatuses(links, now)
-  return current.map((link) =>
-    link.id === id && link.status === 'Active' ? { ...link, status: 'Paid' } : link,
-  )
+export type PaymentResult =
+  | { valid: true; link: PaymentLink }
+  | { valid: false; error: string }
+
+export function recordPayment(link: PaymentLink, input: string, now: number): PaymentResult {
+  const status = getLinkStatus(link, now)
+  if (status === 'Paid' || status === 'Expired') {
+    return { valid: false, error: 'Payments cannot be recorded for paid or expired links.' }
+  }
+  const amount = parseAmount(input)
+  const due = getAmountDue(link)
+  if (amount === null || amount > due) {
+    return { valid: false, error: `Enter an amount above ₹0 and no greater than ${formatINR(due)}, with up to 2 decimal places.` }
+  }
+  if (!link.allowPartialPayments && amount !== due) {
+    return { valid: false, error: `This link requires full payment of ${formatINR(due)}.` }
+  }
+  if (link.allowPartialPayments && link.amountPaidPaise === 0) {
+    if (link.minimumFirstPaymentPaise === null) {
+      return { valid: false, error: 'This link is missing its minimum first payment.' }
+    }
+    if (amount < link.minimumFirstPaymentPaise) {
+      return { valid: false, error: `The first payment must be at least ${formatINR(link.minimumFirstPaymentPaise)}.` }
+    }
+  }
+  return { valid: true, link: { ...link, amountPaidPaise: link.amountPaidPaise + amount } }
 }
 
 export function formatINR(amountPaise: number): string {
@@ -125,31 +158,37 @@ export function mockLinks(now: number): PaymentLink[] {
     {
       id: 'mock-active',
       amountPaise: 125_000,
+      amountPaidPaise: 0,
+      allowPartialPayments: false,
+      minimumFirstPaymentPaise: null,
       description: 'Design consultation',
       email: 'alex@example.com',
       phone: '',
       expiresAt: now + 7 * day,
-      status: 'Active',
       createdAt: now - day,
     },
     {
       id: 'mock-paid',
       amountPaise: 85_000,
+      amountPaidPaise: 85_000,
+      allowPartialPayments: false,
+      minimumFirstPaymentPaise: null,
       description: 'Monthly subscription',
       email: '',
       phone: '+91 9876543210',
       expiresAt: null,
-      status: 'Paid',
       createdAt: now - 2 * day,
     },
     {
       id: 'mock-expired',
       amountPaise: 250_000,
+      amountPaidPaise: 0,
+      allowPartialPayments: false,
+      minimumFirstPaymentPaise: null,
       description: 'Project deposit',
       email: 'sam@example.com',
       phone: '',
       expiresAt: now - day,
-      status: 'Expired',
       createdAt: now - 3 * day,
     },
   ]

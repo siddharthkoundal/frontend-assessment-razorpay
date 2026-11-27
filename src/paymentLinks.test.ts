@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatINR, formatTimestamp, getLinkStatus, markPaid, parseAmount, refreshStatuses, validateLink, type LinkInput, type PaymentLink } from './paymentLinks'
+import { formatINR, formatTimestamp, getAmountDue, getLinkStatus, parseAmount, recordPayment, validateLink, type LinkInput, type PaymentLink } from './paymentLinks'
 
 const now = new Date('2030-01-01T12:00:00Z').getTime()
 const validInput: LinkInput = {
@@ -8,6 +8,8 @@ const validInput: LinkInput = {
   email: 'customer@example.com',
   phone: '',
   expiry: '',
+  allowPartialPayments: false,
+  minimumFirstPayment: '',
 }
 
 describe('amount handling', () => {
@@ -60,6 +62,8 @@ describe('link validation', () => {
       email: 'not-an-email',
       phone: '123',
       expiry: '2030-01-01T12:00:00Z',
+      allowPartialPayments: false,
+      minimumFirstPayment: '',
     }, now)
     expect(result.valid).toBe(false)
     if (!result.valid) expect(Object.keys(result.errors).sort()).toEqual(['amount', 'description', 'email', 'expiry', 'phone'])
@@ -101,38 +105,70 @@ describe('link validation', () => {
       if (!result.valid) expect(result.errors.email).toBeDefined()
     },
   )
+
+  it.each(['', '0', '-1', '1.001', '1.24'])('rejects invalid minimum first payment %j', (minimumFirstPayment) => {
+    const result = validateLink({ ...validInput, allowPartialPayments: true, minimumFirstPayment }, now)
+    expect(result.valid).toBe(false)
+    if (!result.valid) expect(result.errors.minimumFirstPayment).toBeDefined()
+  })
+
+  it('accepts a minimum equal to the full amount and ignores it when partial payments are disabled', () => {
+    const partial = validateLink({ ...validInput, allowPartialPayments: true, minimumFirstPayment: '1.23' }, now)
+    expect(partial.valid).toBe(true)
+    if (partial.valid) expect(partial.value).toMatchObject({ amountPaidPaise: 0, minimumFirstPaymentPaise: 123 })
+    const fullOnly = validateLink({ ...validInput, minimumFirstPayment: 'invalid' }, now)
+    expect(fullOnly.valid).toBe(true)
+    if (fullOnly.valid) expect(fullOnly.value.minimumFirstPaymentPaise).toBeNull()
+  })
 })
 
 describe('status transitions', () => {
   const link: PaymentLink = {
     id: 'one',
-    amountPaise: 100,
-    description: '',
+    amountPaise: 1000,
+    amountPaidPaise: 0,
+    allowPartialPayments: true,
+    minimumFirstPaymentPaise: 300,
+    description: 'Invoice',
     email: 'a@example.com',
     phone: '',
     expiresAt: now,
-    status: 'Active',
     createdAt: now - 1000,
   }
 
-  it('expires active links at the deadline but never changes paid links', () => {
-    const paid = { ...link, id: 'paid', status: 'Paid' as const }
-    expect(refreshStatuses([link, paid], now).map((item) => item.status)).toEqual(['Expired', 'Paid'])
-    expect(refreshStatuses([link], now - 1)[0].status).toBe('Active')
+  it('gives paid precedence over expiry and expiry precedence over partial payment', () => {
+    expect(getLinkStatus(link, now - 1)).toBe('Active')
+    expect(getLinkStatus({ ...link, amountPaidPaise: 300 }, now - 1)).toBe('Partially paid')
+    expect(getLinkStatus({ ...link, amountPaidPaise: 300 }, now)).toBe('Expired')
+    expect(getLinkStatus({ ...link, amountPaidPaise: 1000 }, now)).toBe('Paid')
+    expect(getLinkStatus({ ...link, amountPaidPaise: 1001 }, now)).toBe('Paid')
   })
 
-  it('derives unpaid statuses from expiry even if the stored status is expired', () => {
-    const expired = { ...link, status: 'Expired' as const }
-    expect(getLinkStatus({ ...expired, expiresAt: null }, now)).toBe('Active')
-    expect(getLinkStatus({ ...expired, expiresAt: now + 1 }, now)).toBe('Active')
-    expect(getLinkStatus(expired, now)).toBe('Expired')
-    expect(getLinkStatus({ ...expired, status: 'Paid' }, now)).toBe('Paid')
-    expect(refreshStatuses([{ ...expired, expiresAt: null }], now)[0].status).toBe('Active')
+  it('enforces the minimum first payment and allows smaller later payments up to the due amount', () => {
+    expect(recordPayment(link, '2.99', now - 1)).toMatchObject({ valid: false, error: expect.stringContaining('first payment') })
+    const first = recordPayment(link, '3.00', now - 1)
+    expect(first.valid).toBe(true)
+    if (!first.valid) return
+    expect(getAmountDue(first.link)).toBe(700)
+    const second = recordPayment(first.link, '0.01', now - 1)
+    expect(second.valid).toBe(true)
+    if (second.valid) expect(second.link.amountPaidPaise).toBe(301)
+    expect(recordPayment(first.link, '7.01', now - 1).valid).toBe(false)
+    const final = recordPayment(first.link, '7.00', now - 1)
+    expect(final.valid).toBe(true)
+    if (final.valid) {
+      expect(getAmountDue(final.link)).toBe(0)
+      expect(getLinkStatus(final.link, now)).toBe('Paid')
+      expect(recordPayment(final.link, '0.01', now).valid).toBe(false)
+    }
   })
 
-  it('marks only a still-active link paid and checks expiry first', () => {
-    expect(markPaid([link], 'one', now - 1)[0].status).toBe('Paid')
-    expect(markPaid([link], 'one', now)[0].status).toBe('Expired')
-    expect(markPaid([{ ...link, status: 'Expired' }], 'one', now)[0].status).toBe('Expired')
+  it('rejects invalid, expired, and non-full payments when partial payments are disabled', () => {
+    const fullOnly = { ...link, allowPartialPayments: false, minimumFirstPaymentPaise: null }
+    for (const amount of ['', '0', '-1', '0.001', '10.01', '9.99']) {
+      expect(recordPayment(fullOnly, amount, now - 1).valid).toBe(false)
+    }
+    expect(recordPayment(fullOnly, '10.00', now - 1).valid).toBe(true)
+    expect(recordPayment(link, '3.00', now).valid).toBe(false)
   })
 })

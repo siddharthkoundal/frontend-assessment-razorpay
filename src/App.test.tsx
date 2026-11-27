@@ -1,10 +1,15 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
+
+beforeEach(() => {
+  localStorage.clear()
+})
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 test('shows validation errors and creates a link with an email contact', async () => {
@@ -50,18 +55,20 @@ test('shows a fixed country code and saves it with the entered phone number', as
   expect(phone).toHaveValue('')
 })
 
-test('filters links, marks an active link paid, and shows empty filters', async () => {
+test('filters links, records a full payment, and shows empty filters', async () => {
   const user = userEvent.setup()
   render(<App />)
 
-  await user.click(screen.getByRole('button', { name: /mark design consultation as paid/i }))
-  expect(screen.getByText('Mock payment link marked as paid.')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: /record payment for design consultation/i }))
+  expect(screen.getByLabelText(/payment amount for design consultation/i)).toHaveValue('1250.00')
+  await user.click(screen.getByRole('button', { name: /save payment/i }))
+  expect(screen.getByText('Mock payment recorded.')).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: /all payment links/i })).toHaveFocus()
   await user.click(screen.getByRole('button', { name: /^active/i }))
   expect(screen.getByText('No active payment links yet')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: /^paid/i }))
   expect(screen.getByRole('heading', { name: 'Design consultation' })).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: /mark design consultation as paid/i })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /record payment for design consultation/i })).not.toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'Project deposit' })).not.toBeInTheDocument()
 })
 
@@ -76,7 +83,75 @@ test('automatically expires an active link and leaves paid links paid', () => {
   })
   fireEvent.click(screen.getByRole('button', { name: /^expired/i }))
   expect(screen.getByRole('heading', { name: 'Design consultation' })).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: /mark design consultation as paid/i })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /record payment for design consultation/i })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: /^paid/i }))
   expect(screen.getByRole('heading', { name: 'Monthly subscription' })).toBeInTheDocument()
+})
+
+test('validates partial payments and preserves progress across remounts', async () => {
+  const user = userEvent.setup()
+  const { unmount } = render(<App />)
+  await user.type(screen.getByLabelText(/amount/i), '100')
+  await user.type(screen.getByLabelText(/description/i), 'Partial order')
+  await user.type(screen.getByLabelText(/email address/i), 'buyer@example.com')
+  await user.click(screen.getByLabelText(/allow partial payments/i))
+  await user.click(screen.getByRole('button', { name: /create payment link/i }))
+  expect(screen.getByText(/enter a minimum above/i)).toBeInTheDocument()
+  await user.type(screen.getByLabelText(/minimum first payment/i), '30')
+  await user.click(screen.getByRole('button', { name: /create payment link/i }))
+
+  await user.click(screen.getByRole('button', { name: /record payment for partial order/i }))
+  await user.type(screen.getByLabelText(/payment amount for partial order/i), '29')
+  await user.click(screen.getByRole('button', { name: /save payment/i }))
+  expect(screen.getByText(/first payment must be at least/i)).toBeInTheDocument()
+  await user.clear(screen.getByLabelText(/payment amount for partial order/i))
+  await user.type(screen.getByLabelText(/payment amount for partial order/i), '30')
+  await user.click(screen.getByRole('button', { name: /save payment/i }))
+  unmount()
+
+  render(<App />)
+  const card = screen.getByRole('heading', { name: 'Partial order' }).closest('li')
+  expect(card).not.toBeNull()
+  if (card) {
+    expect(within(card).getByText('Partially paid')).toBeInTheDocument()
+    expect(within(card).getByText(/Paid ₹30.00/)).toHaveTextContent('Due ₹70.00')
+  }
+  await user.click(screen.getByRole('button', { name: /^partially paid/i }))
+  expect(screen.getByRole('heading', { name: 'Partial order' })).toBeInTheDocument()
+})
+
+test('shows storage failures without overwriting existing data or pretending to save', async () => {
+  localStorage.setItem('payment-links-manager:v1', 'invalid')
+  const { unmount } = render(<App />)
+  expect(screen.getByRole('alert')).toHaveTextContent('Unable to load saved payment links')
+  expect(localStorage.getItem('payment-links-manager:v1')).toBe('invalid')
+  unmount()
+
+  localStorage.clear()
+  const user = userEvent.setup()
+  render(<App />)
+  const before = localStorage.getItem('payment-links-manager:v1')
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full') })
+  await user.type(screen.getByLabelText(/amount/i), '10')
+  await user.type(screen.getByLabelText(/description/i), 'Not saved')
+  await user.type(screen.getByLabelText(/email address/i), 'buyer@example.com')
+  await user.click(screen.getByRole('button', { name: /create payment link/i }))
+  expect(screen.getByRole('alert')).toHaveTextContent('Unable to save changes')
+  expect(screen.queryByRole('heading', { name: 'Not saved' })).not.toBeInTheDocument()
+  expect(localStorage.getItem('payment-links-manager:v1')).toBe(before)
+})
+
+test('does not record a payment when storage fails', async () => {
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click(screen.getByRole('button', { name: /record payment for design consultation/i }))
+  const before = localStorage.getItem('payment-links-manager:v1')
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full') })
+  await user.click(screen.getByRole('button', { name: /save payment/i }))
+  expect(screen.getByRole('alert')).toHaveTextContent('Unable to save changes')
+  expect(screen.queryByText('Mock payment recorded.')).not.toBeInTheDocument()
+  const card = screen.getByRole('heading', { name: 'Design consultation' }).closest('li')
+  expect(card).not.toBeNull()
+  if (card) expect(within(card).getByText(/Paid ₹0.00/)).toHaveTextContent('Due ₹1,250.00')
+  expect(localStorage.getItem('payment-links-manager:v1')).toBe(before)
 })
